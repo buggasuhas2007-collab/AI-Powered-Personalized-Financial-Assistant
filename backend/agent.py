@@ -84,7 +84,6 @@ expense_extractor = fast_llm.with_structured_output(ExpenseExtraction).with_fall
 )
 
 
-
 # === HELPER: Format recent conversation context ===
 def format_history(messages: Optional[List[Dict[str, str]]]) -> str:
     if not messages:
@@ -100,7 +99,16 @@ async def detect_intent(state: FinanceState) -> FinanceState:
     history_text = format_history(state.get("recent_messages"))
 
     prompt = (
-        f"Classify the user's intent and whether the request is high-risk.\n"
+        f"Classify the user's PRIMARY ACTION into one intent. Focus on what the user wants to DO, not just nouns they mention.\n\n"
+        f"Intents:\n"
+        f"- expense: WRITE action — user is reporting or logging a NEW spending transaction that includes an amount (e.g., 'spent 20 on food', 'add $50 groceries', 'bought coffee for 5').\n"
+        f"- budget: READ action — user is asking to view, total, filter, compare, or summarize their ALREADY logged spending/expenses/budget (e.g., 'total expenses', 'how much did I spend', 'breakdown by category').\n"
+        f"- profile: user is providing or asking about their personal details (age, income, goals, risk tolerance).\n"
+        f"- stock: user asks for the price, quote, performance, or info about a specific company/ticker.\n"
+        f"- advice: any general financial question, calculation, planning, comparison, or explanation not tied to logging a new transaction.\n"
+        f"- unknown: greetings, off-topic chat, or genuinely ambiguous requests.\n\n"
+        f"Rule: If a message mentions 'expense'/'spending' WITHOUT a new amount to log, prefer 'budget' or 'advice'.\n"
+        f"Rule: If a message is a general question about money, investing, or math, prefer 'advice'.\n\n"
         f"Recent conversation:\n{history_text}\n"
         f"Previous intent: {short_term_memory.get('previous_intent', 'none')}\n"
         f"Long-term context: {long_term_memory.get('last_advice', 'none')}\n"
@@ -215,6 +223,9 @@ async def track_expenses(state: FinanceState) -> FinanceState:
             f"Extract the expense amount, category, and short description from: '{user_input}'."
         )
         if expense.amount is None or expense.amount <= 0:
+            # Self-healing fallback: if user asked a question about spending, route to budget_summary
+            if "?" in user_input or any(w in user_input.lower() for w in ("what", "how much", "total", "show", "summary")):
+                return await budget_summary(state)
             message = "I couldn't find a valid amount in that expense. Try something like: *'Add $50 for groceries'*."
         else:
             db.add_expense(session_id, expense.category, expense.amount, expense.description)
@@ -283,8 +294,17 @@ async def human_in_the_loop(state: FinanceState) -> FinanceState:
 
 # === FALLBACK ===
 async def fallback(state: FinanceState) -> FinanceState:
-    message = "Sorry, I didn't understand that. Try asking about stocks, logging expenses, your budget summary, or financial advice."
-    return {**state, "data": {"response": message}}
+    user_input = state["user_input"]
+    history_text = format_history(state.get("recent_messages"))
+    prompt = (
+        f"You are FinAdvise, a helpful personal finance assistant. "
+        f"You can log expenses, summarize budgets, look up live stock prices, track user profiles, and give financial advice.\n"
+        f"Recent conversation:\n{history_text}\n"
+        f"User said: '{user_input}'\n"
+        f"Respond naturally, concisely, and helpfully. If it's a greeting or unclear request, answer warmly and suggest 1–2 things you can help with."
+    )
+    response = await main_llm.ainvoke(prompt)
+    return {**state, "data": {"response": response.content.strip()}}
 
 
 # === BUILD GRAPH ===
