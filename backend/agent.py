@@ -15,7 +15,7 @@ import db
 load_dotenv()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 ALPHA_VANTAGE_API_KEY = os.getenv("ALPHA_VANTAGE_API_KEY")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama3-70b-8192")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
