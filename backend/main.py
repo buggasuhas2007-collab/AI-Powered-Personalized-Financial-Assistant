@@ -1,3 +1,6 @@
+import os
+from langfuse.langchain import CallbackHandler
+
 import time
 import logging
 from typing import Dict, Any
@@ -77,7 +80,20 @@ async def chat(req: ChatRequest):
         "hitl_flag": False,
     }
 
-    final_state = await finance_bot.ainvoke(state)
+    # Build Langfuse callback handler for this request (if keys are configured)
+    callbacks = []
+    if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
+        callbacks.append(CallbackHandler())
+
+    config = {
+        "callbacks": callbacks,
+        "metadata": {
+            "langfuse_session_id": req.session_id,
+            "langfuse_tags": ["finadvise", "langgraph"],
+        },
+    }
+
+    final_state = await finance_bot.ainvoke(state, config=config)
     reply = final_state["data"]["response"]
 
     # Update session memories and save assistant reply to SQLite
@@ -167,4 +183,6 @@ async def get_stock(symbol: str):
 
 
 # Serve HTML/CSS/JS frontend from ../frontend
-app.mount("/", StaticFiles(directory="../frontend", html=True), name="frontend")
+@app.get("/")
+def root():
+    return {"status": "ok", "docs": "/docs"}
