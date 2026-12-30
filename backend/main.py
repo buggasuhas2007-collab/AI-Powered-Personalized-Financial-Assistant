@@ -3,6 +3,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from langfuse.langchain import CallbackHandler
+import json
+from fastapi.responses import StreamingResponse
 
 import time
 import logging
@@ -117,6 +119,94 @@ async def chat(req: ChatRequest):
         "budget": db.get_budget_summary(req.session_id),
     }
 
+@app.post("/api/chat/stream")
+async def chat_stream(req: ChatRequest):
+    session = get_session(req.session_id)
+    recent_messages = db.get_recent_messages(req.session_id, limit=6)
+    db.add_message(req.session_id, "user", req.message)
+
+    state = {
+        "session_id": req.session_id,
+        "user_input": req.message,
+        "intent": None,
+        "data": None,
+        "user_profile": db.get_profile(req.session_id),
+        "short_term_memory": session["short_term_memory"],
+        "long_term_memory": session["long_term_memory"],
+        "recent_messages": recent_messages,
+        "hitl_flag": False,
+    }
+
+    callbacks = []
+    if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
+        callbacks.append(CallbackHandler())
+
+    config = {
+        "callbacks": callbacks,
+        "metadata": {
+            "langfuse_session_id": req.session_id,
+            "langfuse_tags": ["finadvise", "langgraph", "stream"],
+        },
+    }
+
+    async def event_generator():
+        full_reply = ""
+        final_intent = "unknown"
+        hitl_flag = False
+
+        try:
+            async for event in finance_bot.astream_events(state, config=config, version="v2"):
+                kind = event["event"]
+
+                # Stream LLM tokens as they arrive from Groq
+                if kind == "on_chat_model_stream":
+                    chunk = event["data"].get("chunk")
+                    if chunk and getattr(chunk, "content", None):
+                        token = chunk.content
+                        full_reply += token
+                        yield f"data: {json.dumps({'type': 'token', 'content': token})}\n\n"
+
+                # Capture final graph state once execution completes
+                elif kind == "on_chain_end" and event.get("name") == "LangGraph":
+                    output = event["data"].get("output") or {}
+                    final_intent = output.get("intent", "unknown")
+                    hitl_flag = bool(output.get("hitl_flag", False))
+
+                    # Fallback if a node returned a non-streamed reply (e.g., cached/DB response)
+                    if not full_reply and output.get("data", {}).get("response"):
+                        full_reply = output["data"]["response"]
+                        yield f"data: {json.dumps({'type': 'token', 'content': full_reply})}\n\n"
+
+                    session["short_term_memory"] = output.get("short_term_memory", {})
+                    session["long_term_memory"] = output.get("long_term_memory", {})
+                    if hitl_flag:
+                        session["pending_hitl"] = req.message
+
+            if full_reply:
+                db.add_message(req.session_id, "assistant", full_reply)
+
+            meta = {
+                "type": "done",
+                "intent": final_intent,
+                "requires_hitl": hitl_flag,
+                "user_profile": db.get_profile(req.session_id),
+                "expenses": db.get_expenses(req.session_id),
+                "budget": db.get_budget_summary(req.session_id),
+            }
+            yield f"data: {json.dumps(meta)}\n\n"
+
+        except Exception as e:
+            logger.exception("Streaming error")
+            yield f"data: {json.dumps({'type': 'error', 'content': str(e)})}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        },
+    )
 
 @app.post("/api/hitl/resolve")
 async def resolve_hitl(req: HITLRequest):

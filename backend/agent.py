@@ -16,6 +16,7 @@ load_dotenv()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 ALPHA_VANTAGE_API_KEY = os.getenv("ALPHA_VANTAGE_API_KEY")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+GROQ_FAST_MODEL = os.getenv("GROQ_FAST_MODEL", "openai/gpt-oss-20b")
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -60,7 +61,28 @@ class FinanceState(TypedDict):
 
 
 # === LLM ===
-llm = ChatGroq(groq_api_key=GROQ_API_KEY, model_name=GROQ_MODEL)
+llm = ChatGroq(
+    model=GROQ_MODEL,
+    api_key=GROQ_API_KEY,
+    temperature=0.2,
+)
+fast_llm = ChatGroq(
+    model=GROQ_FAST_MODEL,
+    api_key=GROQ_API_KEY,
+    temperature=0.0,
+)
+router_llm = fast_llm.with_structured_output(IntentResult).with_fallbacks(
+    [llm.with_structured_output(IntentResult)]
+)
+main_llm = llm.with_fallbacks([fast_llm])
+
+profile_extractor = fast_llm.with_structured_output(ProfileExtraction).with_fallbacks(
+    [llm.with_structured_output(ProfileExtraction)]
+)
+expense_extractor = fast_llm.with_structured_output(ExpenseExtraction).with_fallbacks(
+    [llm.with_structured_output(ExpenseExtraction)]
+)
+
 
 
 # === HELPER: Format recent conversation context ===
@@ -86,8 +108,7 @@ async def detect_intent(state: FinanceState) -> FinanceState:
     )
 
     try:
-        structured_llm = llm.with_structured_output(IntentResult)
-        result: IntentResult = await structured_llm.ainvoke(prompt)
+        result: IntentResult = await router_llm.ainvoke(prompt)
         intent = result.intent
         llm_high_risk = result.is_high_risk
     except Exception as e:
@@ -114,8 +135,7 @@ async def collect_user_data(state: FinanceState) -> FinanceState:
     current_profile = db.get_profile(session_id)
 
     try:
-        extractor = llm.with_structured_output(ProfileExtraction)
-        extracted: ProfileExtraction = await extractor.ainvoke(
+        extracted: ProfileExtraction = await profile_extractor.ainvoke(
             f"Extract any profile details from: '{user_input}'. Only fill fields explicitly mentioned."
         )
         updates = extracted.model_dump()
@@ -130,7 +150,7 @@ async def collect_user_data(state: FinanceState) -> FinanceState:
         f"Confirm any saved details warmly, and if any of (age, income, goals, risk_tolerance) are missing, "
         f"ask for one missing detail clearly and empathetically."
     )
-    response = await llm.ainvoke(reply_prompt)
+    response = await main_llm.ainvoke(reply_prompt)
     message = response.content.strip()
 
     return {
@@ -150,7 +170,7 @@ async def get_stock_info(state: FinanceState) -> FinanceState:
         f"Extract the stock ticker symbol (e.g., 'AAPL' for Apple) from: '{user_input}'. "
         f"Return only the symbol or 'UNKNOWN'."
     )
-    response = await llm.ainvoke(prompt)
+    response = await fast_llm.ainvoke(prompt)
     stock_symbol = response.content.strip().upper()
 
     if not re.match(r"^[A-Z]{1,5}$", stock_symbol) or stock_symbol == "UNKNOWN":
@@ -169,7 +189,7 @@ async def get_stock_info(state: FinanceState) -> FinanceState:
                 message = f"The latest closing price for **{stock_symbol}** is **${close_price}** (as of {latest_date})."
 
                 risk_tolerance = user_profile.get("risk_tolerance", "unknown")
-                risk_response = await llm.ainvoke(
+                risk_response = await main_llm.ainvoke(
                     f"Provide a brief, clear 2-sentence note on {stock_symbol} for a user with {risk_tolerance} risk tolerance."
                 )
                 message += f"\n\n{risk_response.content.strip()}"
@@ -191,8 +211,7 @@ async def track_expenses(state: FinanceState) -> FinanceState:
     user_input = state["user_input"]
 
     try:
-        extractor = llm.with_structured_output(ExpenseExtraction)
-        expense: ExpenseExtraction = await extractor.ainvoke(
+        expense: ExpenseExtraction = await expense_extractor.ainvoke(
             f"Extract the expense amount, category, and short description from: '{user_input}'."
         )
         if expense.amount is None or expense.amount <= 0:
@@ -224,7 +243,7 @@ async def budget_summary(state: FinanceState) -> FinanceState:
             f"By category: {summary['categories']}\n"
             f"User profile: {user_profile}"
         )
-        response = await llm.ainvoke(prompt)
+        response = await main_llm.ainvoke(prompt)
         message = response.content.strip()
 
     return {**state, "data": {"response": message}}
@@ -244,7 +263,7 @@ async def provide_advice(state: FinanceState) -> FinanceState:
         f"Previous advice: {long_term_memory.get('last_advice', 'none')}\n"
         f"Question: {user_input}"
     )
-    response = await llm.ainvoke(prompt)
+    response = await main_llm.ainvoke(prompt)
     message = response.content.strip()
 
     long_term_memory["last_advice"] = message
