@@ -1,0 +1,351 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FinAdvise — AI Financial Assistant</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .chat-scroll::-webkit-scrollbar { width: 6px; }
+    .chat-scroll::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+    .cursor-blink { animation: blink 1s step-end infinite; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 h-screen flex flex-col font-sans">
+
+  <!-- Top Bar -->
+  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur px-5 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 font-bold">F</div>
+      <div>
+        <h1 class="text-base font-semibold tracking-tight leading-none">FinAdvise</h1>
+        <p class="text-[11px] text-slate-400 mt-0.5">LangGraph · Groq 20B/120B · SSE Streaming</p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-3 text-xs">
+      <label class="text-slate-400">Session:</label>
+      <input id="sessionIdInput" type="text" value="test1"
+        class="bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-slate-200 w-28 focus:outline-none focus:border-emerald-500" />
+      <button onclick="loadInitialData()"
+        class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1 rounded border border-slate-700 transition">
+        Load
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Layout -->
+  <main class="flex-1 flex overflow-hidden">
+
+    <!-- Left: Chat Panel -->
+    <section class="flex-1 flex flex-col min-w-0">
+
+      <!-- HITL Banner (Hidden unless triggered) -->
+      <div id="hitlBanner" class="hidden bg-amber-500/10 border-b border-amber-500/30 px-5 py-3 flex items-center justify-between gap-4">
+        <div class="text-sm text-amber-200">
+          <span class="font-semibold">High-risk action flagged:</span> Review required before proceeding.
+        </div>
+        <div class="flex gap-2 shrink-0">
+          <button onclick="resolveHitl(true)"
+            class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium px-3 py-1.5 rounded transition">
+            Approve Follow-up
+          </button>
+          <button onclick="resolveHitl(false)"
+            class="bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium px-3 py-1.5 rounded transition">
+            Cancel
+          </button>
+        </div>
+      </div>
+
+      <!-- Messages -->
+      <div id="chatMessages" class="flex-1 overflow-y-auto chat-scroll p-5 space-y-4">
+        <div class="max-w-2xl bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-sm text-slate-300">
+          Welcome to <span class="text-emerald-400 font-medium">FinAdvise</span>. Try:
+          <ul class="list-disc list-inside mt-1.5 space-y-0.5 text-slate-400">
+            <li>"Add $45 for groceries"</li>
+            <li>"Summarize my budget"</li>
+            <li>"I'm 21, earn $1000/month, moderate risk tolerance"</li>
+            <li>"Give me a quick tip on budgeting"</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Input Bar -->
+      <form id="chatForm" class="border-t border-slate-800 bg-slate-900/60 p-4">
+        <div class="max-w-4xl mx-auto flex gap-2">
+          <input id="messageInput" type="text" placeholder="Ask about stocks, log an expense, or get financial advice..."
+            autocomplete="off"
+            class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-4 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500" />
+          <button id="sendBtn" type="submit"
+            class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-medium px-5 py-2.5 rounded-lg transition">
+            Send
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Right: Sidebar Dashboard -->
+    <aside class="w-80 border-l border-slate-800 bg-slate-900/40 overflow-y-auto chat-scroll p-4 space-y-5 hidden lg:block">
+
+      <!-- Quick Stock Lookup -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2.5">Stock Quote (TTL Cached)</h2>
+        <div class="flex gap-2">
+          <input id="stockInput" type="text" placeholder="AAPL" maxlength="5"
+            class="flex-1 uppercase bg-slate-950 border border-slate-700 rounded px-3 py-1.5 text-sm focus:outline-none focus:border-emerald-500" />
+          <button onclick="fetchStock()"
+            class="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium px-3 py-1.5 rounded transition">
+            Lookup
+          </button>
+        </div>
+        <div id="stockResult" class="mt-3 text-xs text-slate-400">Enter a ticker to check live price.</div>
+      </div>
+
+      <!-- Budget Summary -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400">Budget Summary</h2>
+          <span id="totalSpent" class="text-sm font-bold text-emerald-400">$0.00</span>
+        </div>
+        <div id="budgetCategories" class="space-y-1.5 text-xs text-slate-400">No expenses logged yet.</div>
+      </div>
+
+      <!-- User Profile -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">User Profile</h2>
+        <div id="profileBox" class="space-y-1 text-xs text-slate-400">Not set yet.</div>
+      </div>
+
+      <!-- Recent Expenses -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Recent Expenses</h2>
+        <div id="expensesList" class="space-y-2 text-xs text-slate-400">None yet.</div>
+      </div>
+
+    </aside>
+  </main>
+
+  <script>
+    const API_BASE = "http://127.0.0.1:8000";
+
+    const chatMessages = document.getElementById("chatMessages");
+    const chatForm = document.getElementById("chatForm");
+    const messageInput = document.getElementById("messageInput");
+    const sendBtn = document.getElementById("sendBtn");
+    const hitlBanner = document.getElementById("hitlBanner");
+
+    function getSessionId() {
+      return document.getElementById("sessionIdInput").value.trim() || "default";
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, m => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[m]));
+    }
+
+    function formatBasicMarkdown(text) {
+      return escapeHtml(text)
+        .replace(/\*\*(.*?)\*\*/g, "<strong class='text-white font-semibold'>$1</strong>")
+        .replace(/\*(.*?)\*/g, "<em>$1</em>")
+        .replace(/\n/g, "<br>");
+    }
+
+    function appendMessage(role, htmlContent, intentBadge = null) {
+      const wrapper = document.createElement("div");
+      wrapper.className = role === "user" ? "flex justify-end" : "flex justify-start";
+
+      const bubble = document.createElement("div");
+      bubble.className = role === "user"
+        ? "max-w-xl bg-emerald-600/20 border border-emerald-500/30 text-slate-100 rounded-xl px-4 py-2.5 text-sm"
+        : "max-w-2xl bg-slate-900 border border-slate-800 text-slate-200 rounded-xl px-4 py-3 text-sm leading-relaxed";
+
+      const body = document.createElement("div");
+      body.className = "msg-body";
+      body.innerHTML = htmlContent;
+      bubble.appendChild(body);
+
+      if (intentBadge) {
+        const badge = document.createElement("div");
+        badge.className = "msg-badge mt-2 text-[10px] uppercase tracking-wider text-slate-500";
+        badge.textContent = `intent: ${intentBadge}`;
+        bubble.appendChild(badge);
+      }
+
+      wrapper.appendChild(bubble);
+      chatMessages.appendChild(wrapper);
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+      return bubble;
+    }
+
+    function renderSidebar({ user_profile, expenses, budget }) {
+      // Budget
+      const total = budget?.total_spent ?? 0;
+      document.getElementById("totalSpent").textContent = `$${Number(total).toFixed(2)}`;
+      const catEl = document.getElementById("budgetCategories");
+      const cats = budget?.categories || {};
+      const entries = Object.entries(cats);
+      catEl.innerHTML = entries.length
+        ? entries.map(([k, v]) => `
+            <div class="flex justify-between">
+              <span class="capitalize text-slate-300">${escapeHtml(k)}</span>
+              <span class="text-slate-200 font-medium">$${Number(v).toFixed(2)}</span>
+            </div>`).join("")
+        : "No expenses logged yet.";
+
+      // Profile
+      const profEl = document.getElementById("profileBox");
+      const pEntries = Object.entries(user_profile || {});
+      profEl.innerHTML = pEntries.length
+        ? pEntries.map(([k, v]) => `
+            <div class="flex justify-between gap-2">
+              <span class="capitalize text-slate-500">${escapeHtml(k.replace("_", " "))}</span>
+              <span class="text-slate-200 text-right">${escapeHtml(v)}</span>
+            </div>`).join("")
+        : "Not set yet.";
+
+      // Expenses
+      const expEl = document.getElementById("expensesList");
+      const list = expenses || [];
+      expEl.innerHTML = list.length
+        ? list.slice(0, 8).map(e => `
+            <div class="flex justify-between items-start border-b border-slate-800/70 pb-1.5">
+              <div>
+                <div class="capitalize text-slate-200 font-medium">${escapeHtml(e.category)}</div>
+                ${e.description ? `<div class="text-[11px] text-slate-500">${escapeHtml(e.description)}</div>` : ""}
+              </div>
+              <span class="text-emerald-400 font-medium">$${Number(e.amount).toFixed(2)}</span>
+            </div>`).join("")
+        : "None yet.";
+    }
+
+    async function loadInitialData() {
+      const sid = getSessionId();
+      try {
+        const [profRes, expRes] = await Promise.all([
+          fetch(`${API_BASE}/api/profile/${encodeURIComponent(sid)}`),
+          fetch(`${API_BASE}/api/expenses/${encodeURIComponent(sid)}`)
+        ]);
+        const user_profile = await profRes.json();
+        const expData = await expRes.json();
+        renderSidebar({ user_profile, expenses: expData.expenses, budget: expData.budget });
+      } catch (err) {
+        console.error("Failed to load initial data:", err);
+      }
+    }
+
+    async function fetchStock() {
+      const sym = document.getElementById("stockInput").value.trim().toUpperCase();
+      const out = document.getElementById("stockResult");
+      if (!sym) return;
+      out.textContent = `Fetching ${sym}...`;
+      try {
+        const res = await fetch(`${API_BASE}/api/stock/${encodeURIComponent(sym)}`);
+        const data = await res.json();
+        if (!res.ok) {
+          out.innerHTML = `<span class="text-rose-400">${escapeHtml(data.detail || "Error")}</span>`;
+          return;
+        }
+        const badge = data.cached
+          ? `<span class="text-amber-400">cached (${data.cache_age_sec}s)</span>`
+          : `<span class="text-emerald-400">live</span>`;
+        out.innerHTML = `
+          <div class="flex items-baseline justify-between mt-1">
+            <span class="text-base font-bold text-white">$${data.price.toFixed(2)}</span>
+            <span class="text-slate-300">${escapeHtml(data.change_percent)}</span>
+          </div>
+          <div class="text-[11px] mt-1">${escapeHtml(data.symbol)} · ${badge}</div>
+        `;
+      } catch (err) {
+        out.innerHTML = `<span class="text-rose-400">Backend unreachable.</span>`;
+      }
+    }
+
+    async function resolveHitl(approved) {
+      const sid = getSessionId();
+      try {
+        const res = await fetch(`${API_BASE}/api/hitl/resolve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: sid, approved })
+        });
+        const data = await res.json();
+        hitlBanner.classList.add("hidden");
+        appendMessage("assistant", formatBasicMarkdown(data.reply || "Resolved."), "hitl");
+      } catch (err) {
+        console.error("HITL resolve failed:", err);
+      }
+    }
+
+    chatForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = messageInput.value.trim();
+      if (!text) return;
+
+      messageInput.value = "";
+      sendBtn.disabled = true;
+      hitlBanner.classList.add("hidden");
+      appendMessage("user", escapeHtml(text));
+
+      const assistantBubble = appendMessage("assistant", `<span class="cursor-blink text-emerald-400">▌</span>`);
+      const bodyEl = assistantBubble.querySelector(".msg-body");
+      let fullText = "";
+
+      try {
+        const res = await fetch(`${API_BASE}/api/chat/stream`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: getSessionId(), message: text })
+        });
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const lines = buffer.split("\n\n");
+          buffer = lines.pop();
+
+          for (const line of lines) {
+            if (!line.startsWith("data: ")) continue;
+            const payload = JSON.parse(line.slice(6));
+
+            if (payload.type === "token") {
+              fullText += payload.content;
+              bodyEl.innerHTML = formatBasicMarkdown(fullText) + `<span class="cursor-blink text-emerald-400">▌</span>`;
+              chatMessages.scrollTop = chatMessages.scrollHeight;
+            } else if (payload.type === "done") {
+              bodyEl.innerHTML = formatBasicMarkdown(fullText || "(No response)");
+              const badge = document.createElement("div");
+              badge.className = "mt-2 text-[10px] uppercase tracking-wider text-slate-500";
+              badge.textContent = `intent: ${payload.intent}`;
+              assistantBubble.appendChild(badge);
+
+              renderSidebar(payload);
+              if (payload.requires_hitl) {
+                hitlBanner.classList.remove("hidden");
+              }
+            } else if (payload.type === "error") {
+              bodyEl.innerHTML = `<span class="text-rose-400">Error: ${escapeHtml(payload.content)}</span>`;
+            }
+          }
+        }
+      } catch (err) {
+        bodyEl.innerHTML = `<span class="text-rose-400">Could not reach backend at ${API_BASE}. Is Uvicorn running?</span>`;
+      } finally {
+        sendBtn.disabled = false;
+        messageInput.focus();
+      }
+    });
+
+    // Load persisted sidebar data on startup
+    loadInitialData();
+  </script>
+</body>
+</html>
